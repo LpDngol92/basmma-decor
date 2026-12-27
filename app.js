@@ -239,6 +239,22 @@
         // chat_admin_status / blocked_list
         // ================================================================
         let currentTicketId = null, currentVisitorName = null, isAdminOnline = false, messageListener = null, isNameRequested = false;
+        // [حماية] المحادثات في مسار خاص: كل زائر يقرأ محادثته فقط (هوية مجهولة من Firebase)
+        const CHAT_ROOT = 'chat_v1';
+        let chatAuthPromise = null;
+        function ensureChatAuth() {
+            if (!chatAuthPromise) {
+                chatAuthPromise = new Promise((resolve, reject) => {
+                    try {
+                        const a = firebase.auth();
+                        if (a.currentUser) return resolve(a.currentUser.uid);
+                        const off = a.onAuthStateChanged(u => { if (u) { off(); resolve(u.uid); } });
+                        a.signInAnonymously().catch(e => { off(); chatAuthPromise = null; reject(e); });
+                    } catch (e) { chatAuthPromise = null; reject(e); }
+                });
+            }
+            return chatAuthPromise;
+        }
 
         function formatTime(ts) { if (!ts) return ''; const d = new Date(ts); return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`; }
 
@@ -312,12 +328,13 @@
             if (!visitorName && !isNameRequested) { isNameRequested = true; visitorName = await requestUserName(); }
             else if (!visitorName) visitorName = 'زائر';
             currentVisitorName = visitorName;
-            const ref = db.ref(`${DB_PATH}/chat_tickets`);
-            const snap = await ref.orderByChild('visitorId').equalTo(visitorId).once('value');
+            const uid = await ensureChatAuth();
+            const ref = db.ref(`${CHAT_ROOT}/tickets`);
+            const snap = await ref.orderByChild('visitorUid').equalTo(uid).once('value');
             let existing = null;
             snap.forEach(child => { const tix = child.val(); if (tix && tix.status === 'open') existing = { id: child.key, ...tix }; });
             if (existing) { currentTicketId = existing.id; return currentTicketId; }
-            const newTicket = { ticketId: null, visitorId, visitorName, status: 'open', createdAt: Date.now(), lastMessageAt: Date.now() };
+            const newTicket = { ticketId: null, visitorId, visitorUid: uid, visitorName, status: 'open', createdAt: Date.now(), lastMessageAt: Date.now() };
             const newRef = ref.push();
             newTicket.ticketId = newRef.key;
             await newRef.set(newTicket);
@@ -330,8 +347,8 @@
             if (!currentTicketId) await getOrCreateTicket();
             const data = { id: Date.now().toString(), sender: 'visitor', senderName: currentVisitorName, message: message.trim(), timestamp: Date.now(), read: false };
             try {
-                await db.ref(`${DB_PATH}/chat_messages/${currentTicketId}`).push(data);
-                await db.ref(`${DB_PATH}/chat_tickets/${currentTicketId}`).update({ lastMessageAt: Date.now(), status: 'open' });
+                await db.ref(`${CHAT_ROOT}/messages/${currentTicketId}`).push(data);
+                await db.ref(`${CHAT_ROOT}/tickets/${currentTicketId}`).update({ lastMessageAt: Date.now(), status: 'open' });
                 displayChatMessage(data, true);
                 document.getElementById('chatInput').value = '';
                 if (!isAdminOnline) showChatToast('📨 تم إرسال رسالتك. سيتم الرد عند عودة المشرف');
@@ -351,20 +368,20 @@
             div.innerHTML = `<div class="message-bubble"><div style="font-size:0.65rem;margin-bottom:3px;opacity:0.6;">${escapeHtml(name)}</div><div>${escapeHtml(data.message)}</div></div><div class="message-time">${time}${status ? `<span style="margin-right:4px;">${status}</span>` : ''}</div>`;
             c.appendChild(div);
             c.scrollTop = c.scrollHeight;
-            if (!isOwn && msgId && currentTicketId) db.ref(`${DB_PATH}/chat_messages/${currentTicketId}/${msgId}`).update({ read: true });
+            if (!isOwn && msgId && currentTicketId) db.ref(`${CHAT_ROOT}/messages/${currentTicketId}/${msgId}`).update({ read: true });
         }
         async function loadPreviousMessages() {
             if (!currentTicketId) return;
             const c = document.getElementById('chatMessages');
             if (c) c.innerHTML = '';
-            const snap = await db.ref(`${DB_PATH}/chat_messages/${currentTicketId}`).orderByChild('timestamp').limitToLast(50).once('value');
+            const snap = await db.ref(`${CHAT_ROOT}/messages/${currentTicketId}`).orderByChild('timestamp').limitToLast(50).once('value');
             const msgs = [];
             snap.forEach(child => { if (child.val()) msgs.push({ key: child.key, ...child.val() }); });
             msgs.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
             msgs.forEach(msg => {
                 const own = (msg.sender === 'visitor');
                 displayChatMessage(msg, own, msg.key);
-                if (!own && !msg.read && currentTicketId) db.ref(`${DB_PATH}/chat_messages/${currentTicketId}/${msg.key}`).update({ read: true });
+                if (!own && !msg.read && currentTicketId) db.ref(`${CHAT_ROOT}/messages/${currentTicketId}/${msg.key}`).update({ read: true });
             });
             if (msgs.length === 0) showWelcomeBubble();
         }
@@ -381,7 +398,7 @@
         function startListeningToMessages() {
             if (messageListener) messageListener.off();
             if (!currentTicketId) return;
-            const ref = db.ref(`${DB_PATH}/chat_messages/${currentTicketId}`).orderByChild('timestamp').limitToLast(1);
+            const ref = db.ref(`${CHAT_ROOT}/messages/${currentTicketId}`).orderByChild('timestamp').limitToLast(1);
             messageListener = ref.on('child_added', (snap) => {
                 const msg = snap.val();
                 if (msg && msg.sender === 'admin') {
@@ -427,9 +444,11 @@
                 if (await checkIfBlocked()) { w.style.display = 'flex'; showBlockedScreen(blockReason); return; }
                 if (w.style.display === 'none' || w.style.display === '') {
                     w.style.display = 'flex';
-                    await getOrCreateTicket();
-                    await loadPreviousMessages();
-                    startListeningToMessages();
+                    try {
+                        await getOrCreateTicket();
+                        await loadPreviousMessages();
+                        startListeningToMessages();
+                    } catch (e) { console.error('Chat init error:', e); showChatToast('❌ تعذّر فتح الدردشة، حاول مرة أخرى'); }
                     startListeningToAdminStatus();
                 } else { w.style.display = 'none'; if (messageListener) messageListener.off(); }
             };

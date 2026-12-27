@@ -177,6 +177,8 @@ const SECTIONS = [
   { id:'maintenance', name:'وضع الصيانة',    icon:'fas fa-shield-halved', desc:'إغلاق الموقع مؤقتاً مع عدّاد',    render: renderMaintenance },
   { id:'chat',        name:'الدردشة',        icon:'fas fa-comments',      desc:'تفعيل ورسائل الدردشة المباشرة',  render: renderChat },
   { id:'design',      name:'تخصيص التصميم',  icon:'fas fa-paintbrush',    desc:'ضع كود CSS ويتحدث الموقع فوراً للزوار', render: renderDesign },
+  { id:'inbox',       name:'صندوق المحادثات', icon:'fas fa-inbox',        desc:'محادثات الزوار — خاصة ولا يراها غيرك', render: renderInbox },
+  { id:'security',    name:'الحماية والنسخ',  icon:'fas fa-lock',         desc:'حالة الحماية + نسخة احتياطية بضغطة',  render: renderSecurity },
 ];
 
 function buildShell(){
@@ -204,6 +206,7 @@ window.doLogin = function(){
 };
 window.doLogout = function(){ auth.signOut().then(()=>location.reload()); };
 auth.onAuthStateChanged(user=>{
+  if(user && user.isAnonymous){ return; } // هوية زائر مجهولة (من دردشة الموقع) — ليست حساب المشرف
   if(user){
     document.getElementById('loginScreen').style.display='none';
     document.getElementById('adminPanel').style.display='grid';
@@ -1191,6 +1194,132 @@ window.loadCssVersion = function(k){
 window.restoreCssVersion = function(k){
   const h = (currentData.custom_css_history||{})[k]; if(!h) return;
   publishCss(h.css || '', true, '✅ تم استرجاع النسخة ونشرها');
+};
+
+/* ================= صندوق المحادثات (chat_v1 — خاص بالمشرف) ================= */
+const CHAT_ROOT = 'chat_v1';
+let inboxTickets = {}, inboxOpenId = null, inboxMsgRef = null, inboxTicketsRef = null;
+function inboxEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function inboxTime(ts){ try{ return new Date(ts).toLocaleString('ar-SA',{dateStyle:'short',timeStyle:'short'}); }catch(e){ return ''; } }
+function renderInbox(){
+  const online = !!(currentData.chat_admin_status && currentData.chat_admin_status.isOnline);
+  document.getElementById('body-inbox').innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3><i class="fas fa-inbox"></i> محادثات الزوار</h3>
+        <label style="display:flex;align-items:center;gap:8px;font-size:.85rem">${online?'🟢 متصل للزوار':'⚪ غير متصل'}
+          <span class="switch"><input type="checkbox" ${online?'checked':''} onchange="setAdminOnline(this.checked)"><span></span></span></label></div>
+      <p style="margin:0 0 10px;color:var(--muted,#666);font-size:.85rem">🔒 المحادثات محمية: كل زائر يشوف محادثته فقط، وأنت تشوف الكل.</p>
+      <div style="display:grid;grid-template-columns:minmax(220px,1fr) 2fr;gap:12px;min-height:420px">
+        <div id="inboxList" style="border:1px solid #e5e7eb;border-radius:10px;overflow:auto;max-height:520px"><p style="padding:12px;color:#888">جاري التحميل...</p></div>
+        <div id="inboxChat" style="border:1px solid #e5e7eb;border-radius:10px;display:flex;flex-direction:column;max-height:520px">
+          <div style="margin:auto;color:#888;padding:20px">اختر محادثة من القائمة</div></div>
+      </div>
+    </div>`;
+  if(inboxTicketsRef) inboxTicketsRef.off();
+  inboxTicketsRef = db.ref(`${CHAT_ROOT}/tickets`);
+  inboxTicketsRef.on('value', snap=>{ inboxTickets = snap.val() || {}; drawInboxList(); if(inboxOpenId) drawInboxHeader(); }, err=>{ const l=document.getElementById('inboxList'); if(l) l.innerHTML='<p style="padding:12px;color:#b91c1c">تعذّر التحميل: '+inboxEsc(err.message)+'</p>'; });
+  if(inboxOpenId && inboxTickets[inboxOpenId]) openInboxTicket(inboxOpenId);
+}
+function drawInboxList(){
+  const l = document.getElementById('inboxList'); if(!l) return;
+  const arr = Object.entries(inboxTickets).map(([k,v])=>({k,...v})).sort((a,b)=>(b.lastMessageAt||0)-(a.lastMessageAt||0));
+  if(!arr.length){ l.innerHTML='<p style="padding:12px;color:#888">لا توجد محادثات.</p>'; return; }
+  l.innerHTML = arr.map(t=>`<div onclick="openInboxTicket('${inboxEsc(t.k)}')" style="padding:10px 12px;border-bottom:1px solid #f1f5f9;cursor:pointer;${t.k===inboxOpenId?'background:#fef3c7':''}">
+      <div style="display:flex;justify-content:space-between;gap:6px"><b>${inboxEsc(t.visitorName||'زائر')}</b><small style="color:${t.status==='open'?'#16a34a':'#888'}">${t.status==='open'?'مفتوحة':'مغلقة'}</small></div>
+      <small style="color:#888">${inboxTime(t.lastMessageAt||t.createdAt)}</small></div>`).join('');
+}
+function drawInboxHeader(){
+  const t = inboxTickets[inboxOpenId]; const h = document.getElementById('inboxHead'); if(!t||!h) return;
+  h.innerHTML = `<b>${inboxEsc(t.visitorName||'زائر')}</b> <small style="color:#888">${t.status==='open'?'مفتوحة':'مغلقة'}</small>
+    <span style="margin-inline-start:auto;display:flex;gap:6px">
+      <button class="btn" style="padding:4px 10px;background:#475569" onclick="setTicketStatus('${inboxEsc(inboxOpenId)}','${t.status==='open'?'closed':'open'}')">${t.status==='open'?'إغلاق':'إعادة فتح'}</button>
+      <button class="btn" style="padding:4px 10px;background:#b45309" onclick="blockTicketVisitor('${inboxEsc(inboxOpenId)}')">حظر</button>
+      <button class="btn" style="padding:4px 10px;background:#b91c1c" onclick="deleteTicket('${inboxEsc(inboxOpenId)}')">حذف</button></span>`;
+}
+window.openInboxTicket = function(id){
+  inboxOpenId = id; drawInboxList();
+  const c = document.getElementById('inboxChat'); if(!c) return;
+  c.innerHTML = `<div id="inboxHead" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #e5e7eb"></div>
+    <div id="inboxMsgs" style="flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:6px;background:#f8fafc"></div>
+    <div style="display:flex;gap:6px;padding:10px;border-top:1px solid #e5e7eb">
+      <input id="inboxReply" placeholder="اكتب ردك..." style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();sendInboxReply();}">
+      <button class="btn" onclick="sendInboxReply()"><i class="fas fa-paper-plane"></i> إرسال</button></div>`;
+  drawInboxHeader();
+  if(inboxMsgRef) inboxMsgRef.off();
+  inboxMsgRef = db.ref(`${CHAT_ROOT}/messages/${id}`).orderByChild('timestamp');
+  inboxMsgRef.on('value', snap=>{
+    const box = document.getElementById('inboxMsgs'); if(!box) return;
+    const msgs = []; snap.forEach(ch=>{ msgs.push({k:ch.key, ...ch.val()}); });
+    box.innerHTML = msgs.length ? msgs.map(m=>{ const mine = m.sender==='admin';
+      return `<div style="align-self:${mine?'flex-start':'flex-end'};max-width:75%;background:${mine?'#fde68a':'#fff'};border:1px solid #e5e7eb;border-radius:10px;padding:6px 10px">
+        <div style="font-size:.7rem;color:#888">${inboxEsc(m.senderName|| (mine?'الدعم':'زائر'))} · ${inboxTime(m.timestamp)}</div>
+        <div style="white-space:pre-wrap">${inboxEsc(m.message)}</div></div>`; }).join('') : '<p style="color:#888">لا توجد رسائل.</p>';
+    box.scrollTop = box.scrollHeight;
+    const upd = {}; msgs.forEach(m=>{ if(m.sender==='visitor' && !m.read) upd[`${CHAT_ROOT}/messages/${id}/${m.k}/read`] = true; });
+    if(Object.keys(upd).length) db.ref().update(upd).catch(()=>{});
+  });
+};
+window.sendInboxReply = function(){
+  const inp = document.getElementById('inboxReply'); const text = (inp.value||'').trim(); if(!text || !inboxOpenId) return;
+  const now = Date.now();
+  const data = { id: String(now), sender:'admin', senderName: currentData.chat_widget_title || 'خدمة العملاء', message: text, timestamp: now, read:false };
+  db.ref(`${CHAT_ROOT}/messages/${inboxOpenId}`).push(data)
+    .then(()=>db.ref(`${CHAT_ROOT}/tickets/${inboxOpenId}`).update({ lastMessageAt: now }))
+    .then(()=>{ inp.value=''; }).catch(err=>showToast('❌ '+err.message, true));
+};
+window.setTicketStatus = function(id, st){ db.ref(`${CHAT_ROOT}/tickets/${id}/status`).set(st).catch(err=>showToast('❌ '+err.message,true)); };
+window.deleteTicket = function(id){
+  if(!confirm('حذف المحادثة نهائياً؟ لا يمكن التراجع.')) return;
+  db.ref().update({ [`${CHAT_ROOT}/tickets/${id}`]:null, [`${CHAT_ROOT}/messages/${id}`]:null })
+    .then(()=>{ if(inboxMsgRef) inboxMsgRef.off(); inboxOpenId=null; renderInbox(); showToast('تم حذف المحادثة'); })
+    .catch(err=>showToast('❌ '+err.message,true));
+};
+window.blockTicketVisitor = function(id){
+  const t = inboxTickets[id]; if(!t) return;
+  const reason = prompt('سبب الحظر:', 'إزعاج'); if(reason===null) return;
+  db.ref(`${DB_PATH}/blocked_list/list`).transaction(list=>{ list = Array.isArray(list)?list:(list?Object.values(list):[]); list.push({ visitor_id: t.visitorId||'', name: t.visitorName||'', reason, at: Date.now() }); return list; })
+    .then(()=>{ db.ref(`${CHAT_ROOT}/tickets/${id}/status`).set('closed'); showToast('🚫 تم حظر الزائر'); })
+    .catch(err=>showToast('❌ '+err.message,true));
+};
+window.setAdminOnline = function(on){
+  db.ref(`${DB_PATH}/chat_admin_status`).set({ isOnline: !!on, lastChanged: Date.now() }).then(()=>{ showToast(on?'🟢 صرت متصل للزوار':'⚪ صرت غير متصل'); loadData(true); })
+    .catch(err=>showToast('❌ '+err.message,true));
+};
+
+/* ================= الحماية والنسخ الاحتياطي ================= */
+function renderSecurity(){
+  let last = null; try{ last = localStorage.getItem('bsm_last_backup'); }catch(e){}
+  document.getElementById('body-security').innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3><i class="fas fa-lock"></i> حالة الحماية</h3></div>
+      <ul style="margin:0;padding-inline-start:18px;line-height:2">
+        <li>✅ تعديل الموقع لحسابك فقط — أي محاولة من غيرك تُرفض من Firebase نفسه</li>
+        <li>✅ الزوار: تصفح + مشاهدة +1 + تقييم 1-5 + دردشة فقط (بدون مسح أو تعديل)</li>
+        <li>✅ محادثات الزوار خاصة: كل زائر يرى محادثته فقط</li>
+        <li>✅ بيانات الزيارات القديمة نُقلت لمكان خاص لا يراه أحد غيرك</li>
+        <li>✅ صلاحية التعديل مربوطة بحسابك أنت بالذات — حتى لو أحد سوّى حساب ما يقدر يلمس شي</li>
+      </ul>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="card-head"><h3><i class="fas fa-download"></i> نسخة احتياطية</h3></div>
+      <p style="margin:0 0 10px;color:var(--muted,#666);font-size:.85rem">تنزّل ملف فيه كل محتوى الموقع + المحادثات. احتفظ فيه بمكان آمن. ننصح بنسخة كل أسبوع.
+        ${last?`<br>آخر نسخة من هذا الجهاز: <b>${inboxTime(+last)}</b>`:''}</p>
+      <button class="btn" onclick="downloadFullBackup()"><i class="fas fa-download"></i> تنزيل نسخة احتياطية الآن</button>
+    </div>`;
+}
+window.downloadFullBackup = async function(){
+  try{
+    showToast('جاري تجهيز النسخة...');
+    const [site, chat, priv] = await Promise.all([
+      db.ref(DB_PATH).once('value'), db.ref(CHAT_ROOT).once('value'), db.ref('private_v28').once('value').catch(()=>null)]);
+    const data = { exported_at: new Date().toISOString(), [DB_PATH]: site.val(), [CHAT_ROOT]: chat.val(), private_v28: priv ? priv.val() : null };
+    const blob = new Blob([JSON.stringify(data, null, 1)], {type:'application/json'});
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'basmma_backup_' + new Date().toISOString().slice(0,10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    try{ localStorage.setItem('bsm_last_backup', String(Date.now())); }catch(e){}
+    showToast('✅ تم تنزيل النسخة الاحتياطية'); renderSecurity();
+  }catch(err){ showToast('❌ '+err.message, true); }
 };
 
 /* ================= 13. CHAT ================= */
