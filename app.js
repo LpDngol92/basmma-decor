@@ -17,6 +17,30 @@
 
         let currentData = {};
         let currentPage = 'home';
+
+        // ================================================================
+        // تخصيص التصميم (CSS مخصص من لوحة التحكم) — يُطبّق فوق styles.css
+        // ================================================================
+        const CUSTOM_CSS_CACHE_KEY = 'bsm_custom_css_cache';
+        const CUSTOM_CSS_PREVIEW_KEY = 'bsm_custom_css_preview';
+        const IS_CSS_PREVIEW = /[?&]css_preview=1/.test(location.search);
+        function setCustomCssText(css) {
+            let el = document.getElementById('bsm-custom-css');
+            if (!el) { el = document.createElement('style'); el.id = 'bsm-custom-css'; document.head.appendChild(el); }
+            if (el.textContent !== css) el.textContent = css;
+        }
+        function applyCustomCss(data) {
+            try {
+                if (IS_CSS_PREVIEW) { setCustomCssText(localStorage.getItem(CUSTOM_CSS_PREVIEW_KEY) || ''); return; }
+                const c = data && data.custom_css;
+                const css = (c && c.enabled !== false && typeof c.css === 'string') ? c.css : '';
+                setCustomCssText(css);
+                try { localStorage.setItem(CUSTOM_CSS_CACHE_KEY, css); } catch (e) {}
+            } catch (e) { console.warn('custom css', e); }
+        }
+        // تطبيق فوري من الذاكرة قبل وصول البيانات (يمنع ظهور الشكل القديم لحظة)
+        try { setCustomCssText(IS_CSS_PREVIEW ? (localStorage.getItem(CUSTOM_CSS_PREVIEW_KEY) || '') : (localStorage.getItem(CUSTOM_CSS_CACHE_KEY) || '')); } catch (e) {}
+        if (IS_CSS_PREVIEW) setTimeout(() => { try { const b = document.createElement('div'); b.textContent = '👁️ وضع المعاينة — هذا الشكل يظهر لك فقط ولم يُنشر للزوار'; b.style.cssText = 'position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#111;color:#fff;padding:8px 16px;border-radius:999px;font:600 13px sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3);pointer-events:none'; document.body.appendChild(b); } catch (e) {} }, 1500);
         let currentImageList = [];
         let currentIndex = 0;
         let currentWhatsappNum = '966500000000';
@@ -531,8 +555,8 @@
             if (!albumId) return;
             const key = `viewed_${albumId}`;
             if (sessionStorage.getItem(key)) return;
-            const ref = db.ref(`${DB_PATH}/albums/${albumId}`);
-            await ref.transaction(album => { if (album) album.views = (album.views || 0) + 1; return album; });
+            // [حماية] الزائر يزيد رقم المشاهدات فقط (بدل إعادة كتابة الألبوم كامل)
+            await db.ref(`${DB_PATH}/albums/${albumId}/views`).transaction(v => (v || 0) + 1);
             sessionStorage.setItem(key, '1');
             if (currentData.albums && currentData.albums[albumId]) currentData.albums[albumId].views = (currentData.albums[albumId].views || 0) + 1;
         }
@@ -579,13 +603,9 @@
             const key = `rated_${albumId}`;
             if (localStorage.getItem(key)) { showRatingToast('لقد قمت بتقييم هذا الألبوم مسبقاً', 'info'); return; }
             const ref = db.ref(`${DB_PATH}/albums/${albumId}`);
-            await ref.transaction(album => {
-                if (album) {
-                    album.rating_sum = (album.rating_sum || 0) + rating;
-                    album.rating_count = (album.rating_count || 0) + 1;
-                }
-                return album;
-            });
+            // [حماية] الزائر يحدّث رقمي التقييم فقط (بدل إعادة كتابة الألبوم كامل)
+            await ref.child('rating_sum').transaction(v => (v || 0) + rating);
+            await ref.child('rating_count').transaction(v => (v || 0) + 1);
             localStorage.setItem(key, '1');
             const snap = await ref.once('value');
             const updated = snap.val();
@@ -1945,6 +1965,7 @@
         db.ref(DB_PATH).once('value').then(snap => {
             clearTimeout(forceHideTimer);
             currentData = snap.val() || {};
+            applyCustomCss(currentData);
             initSplash();
             refreshAll();
             initChatSystem();
@@ -1962,7 +1983,7 @@
         });
 
         db.ref(DB_PATH).on('value', snap => {
-            if (snap.exists()) refreshSmart(snap.val()); setTimeout(function(){ try{ if(document.getElementById('aboutMedia')) startAboutCycle(); }catch(e){} }, 600);
+            if (snap.exists()) { applyCustomCss(snap.val()); refreshSmart(snap.val()); } setTimeout(function(){ try{ if(document.getElementById('aboutMedia')) startAboutCycle(); }catch(e){} }, 600);
         });
 
         // ================================================================

@@ -176,6 +176,7 @@ const SECTIONS = [
   { id:'map',        name:'خريطة المشاريع', icon:'fas fa-map-location-dot', desc:'إضافة مشاريع حسب المدينة', render: renderMap },
   { id:'maintenance', name:'وضع الصيانة',    icon:'fas fa-shield-halved', desc:'إغلاق الموقع مؤقتاً مع عدّاد',    render: renderMaintenance },
   { id:'chat',        name:'الدردشة',        icon:'fas fa-comments',      desc:'تفعيل ورسائل الدردشة المباشرة',  render: renderChat },
+  { id:'design',      name:'تخصيص التصميم',  icon:'fas fa-paintbrush',    desc:'ضع كود CSS ويتحدث الموقع فوراً للزوار', render: renderDesign },
 ];
 
 function buildShell(){
@@ -1096,6 +1097,100 @@ window.saveMaintenance = function(){
     maintenance_message: document.getElementById('maintenanceMsg').value,
     maintenance_until: until
   }).then(()=>{ showToast('✅ تم حفظ وضع الصيانة'); loadData(true); });
+};
+
+/* ================= تخصيص التصميم (CSS مخصص) ================= */
+const CSS_DRAFT_KEY = 'bsm_custom_css_draft';
+const CSS_PREVIEW_KEY = 'bsm_custom_css_preview';
+const CSS_MAX_LEN = 150000;
+const CSS_HISTORY_KEEP = 30;
+function cssFmtDate(ts){ try{ return new Date(ts).toLocaleString('ar-SA',{dateStyle:'medium',timeStyle:'short'}); }catch(e){ return ''; } }
+function renderDesign(){
+  const c = currentData.custom_css || {};
+  const enabled = c.enabled !== false && !!(c.css||'').trim();
+  let draft = null; try{ draft = localStorage.getItem(CSS_DRAFT_KEY); }catch(e){}
+  const value = (draft !== null && draft !== (c.css||'')) ? draft : (c.css||'');
+  const hasDraft = draft !== null && draft !== (c.css||'');
+  const hist = Object.entries(currentData.custom_css_history || {}).map(([k,v])=>({k, ...v})).sort((a,b)=>(b.savedAt||0)-(a.savedAt||0));
+  document.getElementById('body-design').innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3><i class="fas fa-paintbrush"></i> كود CSS المخصص</h3>
+        <label class="switch" title="تشغيل/إيقاف الكود المخصص للزوار"><input type="checkbox" id="customCssEnabled" ${c.enabled!==false?'checked':''} onchange="toggleCustomCss(this.checked)"><span></span></label></div>
+      <p style="margin:0 0 10px;color:var(--muted,#666);font-size:.85rem">
+        الكود يُطبّق <b>فوق</b> ستايل الموقع الأصلي ولا يغيّره. امسح الكود أو أطفئ الزر ويرجع الموقع لشكله الأصلي فوراً.
+        الحالة الآن: ${enabled ? '<b style="color:#16a34a">🟢 مفعّل عند الزوار</b>' : '<b style="color:#b91c1c">⚪ غير مفعّل</b>'}
+        ${c.updatedAt ? ` — آخر نشر: ${cssFmtDate(c.updatedAt)}` : ''}
+      </p>
+      ${hasDraft ? '<p style="margin:0 0 8px;color:#b45309;font-size:.85rem">✏️ عندك تعديلات غير منشورة (محفوظة كمسودة على هذا الجهاز).</p>' : ''}
+      <textarea id="customCssInput" dir="ltr" spellcheck="false" rows="18"
+        style="width:100%;box-sizing:border-box;font-family:Consolas,Menlo,monospace;font-size:13px;line-height:1.5;direction:ltr;text-align:left;tab-size:2;white-space:pre;background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px;border:1px solid #334155"
+        placeholder="/* مثال */\n.hero h1 { color: #b8860b; }\nbody { font-size: 17px; }">${String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn" onclick="saveCustomCss()"><i class="fas fa-cloud-arrow-up"></i> حفظ ونشر للزوار</button>
+        <button class="btn" style="background:#475569" onclick="previewCustomCss()"><i class="fas fa-eye"></i> معاينة (لك فقط)</button>
+        <button class="btn" style="background:#64748b" onclick="discardCssDraft()"><i class="fas fa-rotate-left"></i> تجاهل التعديلات غير المنشورة</button>
+      </div>
+      <small style="display:block;margin-top:8px;color:var(--muted,#666)">💡 المعاينة تفتح الموقع بالكود الجديد في تبويب جديد بدون ما يشوفه أحد غيرك. CSS فقط — لا يُقبل JavaScript.</small>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="card-head"><h3><i class="fas fa-clock-rotate-left"></i> سجل النسخ المنشورة</h3><small>آخر ${CSS_HISTORY_KEEP} نسخة</small></div>
+      ${hist.length ? `<div style="display:flex;flex-direction:column;gap:6px">${hist.map((h,i)=>`
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid #e5e7eb;border-radius:8px">
+          <span>${i===0?'🟢 ':''}${cssFmtDate(h.savedAt)} — ${(h.css||'').length} حرف${(h.css||'').trim()?'':' (فارغ — الشكل الأصلي)'}</span>
+          <span style="display:flex;gap:6px">
+            <button class="btn" style="padding:4px 10px;background:#475569" onclick="loadCssVersion('${h.k}')"><i class="fas fa-pen"></i> تحميل للمحرر</button>
+            <button class="btn" style="padding:4px 10px" onclick="restoreCssVersion('${h.k}')"><i class="fas fa-rotate-left"></i> استرجاع ونشر</button>
+          </span>
+        </div>`).join('')}</div>` : '<p style="color:var(--muted,#666);margin:0">لا توجد نسخ منشورة بعد.</p>'}
+    </div>`;
+  const ta = document.getElementById('customCssInput');
+  ta.addEventListener('input', ()=>{ try{ localStorage.setItem(CSS_DRAFT_KEY, ta.value); }catch(e){} });
+  ta.addEventListener('keydown', e=>{ if(e.key==='Tab'){ e.preventDefault(); const s=ta.selectionStart, en=ta.selectionEnd; ta.value=ta.value.slice(0,s)+'  '+ta.value.slice(en); ta.selectionStart=ta.selectionEnd=s+2; try{ localStorage.setItem(CSS_DRAFT_KEY, ta.value); }catch(_){} } });
+}
+function cssCheck(css){
+  if(css.length > CSS_MAX_LEN) return 'الكود كبير جداً (الحد '+CSS_MAX_LEN+' حرف)';
+  if(/<\s*\/?\s*(script|style|iframe)/i.test(css)) return 'الكود يحتوي على وسوم HTML — ضع كود CSS فقط بدون <style> أو <script>';
+  if(/javascript\s*:|expression\s*\(/i.test(css)) return 'الكود يحتوي على JavaScript — غير مسموح';
+  const open=(css.match(/\{/g)||[]).length, close=(css.match(/\}/g)||[]).length;
+  if(open!==close) return 'عدد الأقواس { } غير متساوي ('+open+' فتح / '+close+' إغلاق) — راجع الكود';
+  return null;
+}
+function publishCss(css, enabled, msg){
+  const now = Date.now();
+  const updates = {};
+  updates[`${DB_PATH}/custom_css`] = { css, enabled, updatedAt: now };
+  const hk = db.ref(`${DB_PATH}/custom_css_history`).push().key;
+  updates[`${DB_PATH}/custom_css_history/${hk}`] = { css, savedAt: now };
+  const old = Object.entries(currentData.custom_css_history || {}).sort((a,b)=>(b[1].savedAt||0)-(a[1].savedAt||0)).slice(CSS_HISTORY_KEEP-1);
+  old.forEach(([k])=>{ updates[`${DB_PATH}/custom_css_history/${k}`] = null; });
+  return db.ref().update(updates).then(()=>{ try{ localStorage.removeItem(CSS_DRAFT_KEY); }catch(e){} showToast(msg); loadData(true); })
+    .catch(err=>showToast('❌ لم يتم الحفظ: '+err.message, true));
+}
+window.saveCustomCss = function(){
+  const css = document.getElementById('customCssInput').value;
+  const err = cssCheck(css); if(err){ showToast('⚠️ '+err, true); return; }
+  publishCss(css, document.getElementById('customCssEnabled').checked, '✅ تم النشر — الموقع تحدّث عند كل الزوار');
+};
+window.previewCustomCss = function(){
+  const css = document.getElementById('customCssInput').value;
+  const err = cssCheck(css); if(err){ showToast('⚠️ '+err, true); return; }
+  try{ localStorage.setItem(CSS_PREVIEW_KEY, css); }catch(e){ showToast('تعذّر حفظ المعاينة', true); return; }
+  window.open('/?css_preview=1#home', '_blank');
+};
+window.discardCssDraft = function(){ try{ localStorage.removeItem(CSS_DRAFT_KEY); }catch(e){} renderDesign(); showToast('تمت إعادة المحرر للنسخة المنشورة'); };
+window.toggleCustomCss = function(on){
+  db.ref(`${DB_PATH}/custom_css/enabled`).set(on).then(()=>{ showToast(on?'🟢 تم تشغيل الكود المخصص':'⚪ تم إيقاف الكود المخصص — الموقع بشكله الأصلي'); loadData(true); })
+    .catch(err=>showToast('❌ '+err.message, true));
+};
+window.loadCssVersion = function(k){
+  const h = (currentData.custom_css_history||{})[k]; if(!h) return;
+  document.getElementById('customCssInput').value = h.css || '';
+  try{ localStorage.setItem(CSS_DRAFT_KEY, h.css || ''); }catch(e){}
+  showToast('تم تحميل النسخة في المحرر — اضغط معاينة أو حفظ ونشر');
+};
+window.restoreCssVersion = function(k){
+  const h = (currentData.custom_css_history||{})[k]; if(!h) return;
+  publishCss(h.css || '', true, '✅ تم استرجاع النسخة ونشرها');
 };
 
 /* ================= 13. CHAT ================= */
