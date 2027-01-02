@@ -1357,7 +1357,7 @@
                         </div>
                     </div></section>
                     <div class="ctaband"><div class="container"><div class="ctaband-in rv">
-                        <div><h3>${escapeHtml(t('home_cta_title', 'جاهز نبدأ مشروعك؟'))}</h3><p>${escapeHtml(t('home_cta_sub', 'استشارة مجانية، تصميم مبدئي، وعرض سعر يوصلك خلال 24 ساعة — بدون أي التزام.'))}</p></div>
+                        <div><h3>${escapeHtml(t('home_cta_title', 'جاهز نبدأ مشروعك؟'))}</h3><p>${escapeHtml(t('home_cta_sub', 'استشارة مجانية، وخصم 50% من قيمة التصميم عند اعتماد التنفيذ لدينا، وعرض سعر يوصلك خلال 24 ساعة — بدون أي التزام.'))}</p></div>
                         <a class="btn btn-wa" href="${waLink()}" target="_blank"><i class="fab fa-whatsapp"></i> ${escapeHtml(t('home_cta_btn', 'ابدأ عبر واتساب'))}</a>
                     </div></div></div>`;
                 initHeroRotator();
